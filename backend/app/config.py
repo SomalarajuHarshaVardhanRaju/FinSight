@@ -2,19 +2,27 @@
 from pathlib import Path
 import os
 
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
 ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = Path(os.environ.get("FINSIGHT_DATA_DIR", ROOT / "data"))
+IS_VERCEL = os.environ.get("VERCEL") == "1" or bool(os.environ.get("VERCEL_ENV"))
+
+DATA_DIR = Path(os.environ.get("FINSIGHT_DATA_DIR", "/tmp/finsight-data" if IS_VERCEL else str(ROOT / "data")))
 FILES_DIR = DATA_DIR / "files"
 DB_PATH = DATA_DIR / "finsight.duckdb"
-KEYS_PATH = DATA_DIR / "dev_keys.json"  # dev only; production keys come from a KMS
-SAMPLE_DIR = ROOT / "sample_data"
+KEYS_PATH = DATA_DIR / "dev_keys.json"  # dev only; production keys come from env/KMS
+
+_backend_sample = BACKEND_ROOT / "sample_data"
+SAMPLE_DIR = _backend_sample if _backend_sample.exists() else (ROOT / "sample_data")
+
+PROTECTED_DEMO = os.environ.get("FINSIGHT_PROTECTED_DEMO", "1" if IS_VERCEL else "0") == "1"
 
 PIPELINE_VERSION = "p1"
 RULES_VERSION = "r2"  # r2: food & dining, client payments, cheque-clearing and cash-machine credits, company payers
 WEIGHTS_VERSION = "w0"
 QUESTION_BANK_VERSION = "q1"
 
-MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+# Vercel Functions enforce a 4.5 MB request body limit; cap at 4 MiB on Vercel to leave headroom for multipart headers.
+MAX_UPLOAD_BYTES = int(os.environ.get("FINSIGHT_MAX_UPLOAD_BYTES", 4 * 1024 * 1024 if IS_VERCEL else 15 * 1024 * 1024))
 ALLOWED_EXTENSIONS = {".pdf", ".csv", ".xlsx", ".json"}
 
 # Tier 3 decision policy

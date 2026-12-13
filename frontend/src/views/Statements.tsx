@@ -5,7 +5,7 @@ import type { Analysis, EditCheck, FileReport } from "../types";
 import { bytes, dateLabel, money } from "../fmt";
 import { ReconPill, useToast } from "../components/ui";
 
-interface Props { caseId: string; a: Analysis | null; canUpload: boolean; onUploaded: () => void }
+interface Props { caseId: string; a: Analysis | null; canUpload: boolean; maxUploadBytes?: number; onUploaded: () => void }
 
 const FILE_STATUS: Record<string, [string, string]> = {
   processed: ["ok", "Processed"], partial: ["warn", "Partly processed"], failed: ["crit", "Not processed"],
@@ -51,7 +51,7 @@ function EditRisk({ check }: { check: EditCheck }) {
   );
 }
 
-export default function Statements({ caseId, a, canUpload, onUploaded }: Props) {
+export default function Statements({ caseId, a, canUpload, maxUploadBytes = 15 * 1024 * 1024, onUploaded }: Props) {
   const toast = useToast();
   const [data, setData] = useState<Awaited<ReturnType<typeof api.files>> | null>(null);
   const [over, setOver] = useState(false);
@@ -65,6 +65,14 @@ export default function Statements({ caseId, a, canUpload, onUploaded }: Props) 
 
   async function send(files: File[], password?: string) {
     for (const f of files) {
+      if (f.size > maxUploadBytes) {
+        toast({
+          kind: "err",
+          title: `${f.name} is too large`,
+          body: `File is ${bytes(f.size)}, which exceeds the ${bytes(maxUploadBytes)} upload limit for this deployment.`,
+        });
+        continue;
+      }
       setBusy(f.name);
       try {
         const r = await api.upload(caseId, f, password);
@@ -87,7 +95,7 @@ export default function Statements({ caseId, a, canUpload, onUploaded }: Props) 
              onDrop={(e) => { e.preventDefault(); setOver(false); send([...e.dataTransfer.files]); }}>
           {busy ? <Loader2 size={26} className="spin" style={{ color: "var(--accent)" }} /> : <UploadCloud size={26} style={{ color: "var(--accent)" }} />}
           <div style={{ fontWeight: 600 }}>{busy ? `Processing ${busy}…` : "Drop bank statements here"}</div>
-          <div className="small muted">PDF (any layout with a text layer), CSV, Excel or JSON, up to 15 MB. Files are encrypted at rest; the same file is never counted twice.</div>
+          <div className="small muted">PDF (any layout with a text layer), CSV, Excel or JSON, up to {bytes(maxUploadBytes)}. Files are encrypted at rest; the same file is never counted twice.</div>
           <button className="btn primary sm" style={{ marginTop: 6 }} onClick={() => input.current?.click()} disabled={!!busy}>Choose files</button>
           <input ref={input} type="file" multiple hidden accept=".pdf,.csv,.xlsx,.json" onChange={(e) => e.target.files && send([...e.target.files])} />
         </div>

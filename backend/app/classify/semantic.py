@@ -6,11 +6,10 @@ written as case-scoped examples. Promotion to global needs a senior reviewer.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
+from collections import Counter
 from datetime import datetime
-
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
 from ..db import connect, q
 
@@ -71,6 +70,18 @@ def add_case_example(con, case_id: str, norm: str, category: str, actor: str) ->
                 [ex_id, case_id, text, category, actor, datetime.utcnow()])
 
 
+def _char_wb_ngrams(text: str, min_n: int = 3, max_n: int = 5) -> Counter[str]:
+    """Exact pure-Python equivalent of sklearn TfidfVectorizer(analyzer='char_wb', ngram_range=(3, 5), lowercase=False)."""
+    counts: Counter[str] = Counter()
+    for word in text.split():
+        padded = f" {word} "
+        length = len(padded)
+        for n in range(min_n, max_n + 1):
+            for i in range(length - n + 1):
+                counts[padded[i : i + n]] += 1
+    return counts
+
+
 class Memory:
     def __init__(self, case_id: str):
         rows = q("""SELECT example_id, text_norm, category, scope FROM knowledge.semantic_examples
@@ -78,15 +89,37 @@ class Memory:
         rows = [dict(r, text_norm=knn_text(r["text_norm"])) for r in rows]
         self.rows = rows
         self.version = hashlib.sha256("|".join(f"{r['example_id']}:{r['category']}" for r in rows).encode()).hexdigest()[:12]
-        self.vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), lowercase=False)
-        self.matrix = self.vec.fit_transform([r["text_norm"] for r in rows]) if rows else None
+        self.idf: dict[str, float] = {}
+        self.doc_vecs: list[dict[str, float]] = []
+        if rows:
+            doc_tfs = [_char_wb_ngrams(r["text_norm"]) for r in rows]
+            df: Counter[str] = Counter()
+            for tf in doc_tfs:
+                for term in tf:
+                    df[term] += 1
+            n_docs = len(rows)
+            self.idf = {term: math.log((1.0 + n_docs) / (1.0 + freq)) + 1.0 for term, freq in df.items()}
+            self.doc_vecs = [self._tfidf_norm(tf) for tf in doc_tfs]
+
+    def _tfidf_norm(self, tf: Counter[str]) -> dict[str, float]:
+        weights = {term: count * self.idf[term] for term, count in tf.items() if term in self.idf}
+        norm = math.sqrt(sum(v * v for v in weights.values()))
+        return {term: val / norm for term, val in weights.items()} if norm > 0.0 else {}
 
     def neighbours(self, texts: list[str], k: int = 5) -> list[list[tuple[dict, float]]]:
-        if self.matrix is None or not texts:
+        if not self.doc_vecs or not texts:
             return [[] for _ in texts]
-        sims = cosine_similarity(self.vec.transform(texts), self.matrix)
         out = []
-        for row in sims:
-            idx = row.argsort()[::-1][:k]
-            out.append([(self.rows[i], float(row[i])) for i in idx if row[i] > 0])
+        for text in texts:
+            q_vec = self._tfidf_norm(_char_wb_ngrams(text))
+            if not q_vec:
+                out.append([])
+                continue
+            scored = []
+            for idx, d_vec in enumerate(self.doc_vecs):
+                sim = sum(q_val * d_vec.get(term, 0.0) for term, q_val in q_vec.items())
+                if sim > 0.0:
+                    scored.append((idx, sim))
+            scored.sort(key=lambda item: item[1], reverse=True)
+            out.append([(self.rows[idx], sim) for idx, sim in scored[:k]])
         return out

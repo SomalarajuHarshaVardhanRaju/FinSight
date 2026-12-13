@@ -14,6 +14,10 @@ export interface Meta {
   policy: { auto_min_p: number; auto_min_margin: number; review_min_p: number };
   jev_enabled: boolean;
   external_models_allowed: boolean;
+  max_upload_bytes?: number;
+  demo_mode?: boolean;
+  ephemeral_storage?: boolean;
+  passcode_required?: boolean;
 }
 
 export interface CaseSummary {

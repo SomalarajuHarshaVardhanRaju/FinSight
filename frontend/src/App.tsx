@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { BarChart3, ClipboardCheck, Database, FileStack, FlaskConical, Flag as FlagIcon, ListChecks, Loader2, Moon, Plus, ScrollText, Sparkles, Sun } from "lucide-react";
-import { api, setIdentity } from "./api";
+import { ApiError, api, setDemoPasscode, setIdentity } from "./api";
 import type { Analysis, CaseSummary, Diff, Meta, Txn } from "./types";
 import { compact, dateLabel, money, monthLabel, pct } from "./fmt";
 import { CatCtx, Empty, useToast } from "./components/ui";
@@ -37,6 +37,9 @@ export default function App() {
   const [theme, setTheme] = useState(store.get("fs.theme", window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [newCase, setNewCase] = useState<{ name: string; date: string; profile: string } | null>(null);
+  const [needsPasscode, setNeedsPasscode] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState("");
+  const [passcodeErr, setPasscodeErr] = useState<string | null>(null);
 
   useEffect(() => { document.documentElement.dataset.theme = theme; store.set("fs.theme", theme); }, [theme]);
   useEffect(() => { setIdentity({ user: `${role}.demo`, role }); store.set("fs.role", role); }, [role]);
@@ -47,16 +50,62 @@ export default function App() {
     setA(an); setTxns(tx);
   }, []);
 
+  const bootstrapCases = useCallback(() => {
+    refreshCases()
+      .then((cs) => {
+        setNeedsPasscode(false);
+        setPasscodeErr(null);
+        const saved = store.get("fs.case", "");
+        setCaseId(cs.find((c) => c.case_id === saved)?.case_id ?? cs[0]?.case_id ?? null);
+      })
+      .catch((e) => {
+        if (e instanceof ApiError && e.status === 401) {
+          setNeedsPasscode(true);
+        } else {
+          toast({ kind: "err", title: "Could not load cases", body: String((e as Error).message) });
+        }
+      });
+  }, [refreshCases, toast]);
+
   useEffect(() => {
-    api.meta().then(setMeta);
-    refreshCases().then((cs) => { const saved = store.get("fs.case", ""); setCaseId(cs.find((c) => c.case_id === saved)?.case_id ?? cs[0]?.case_id ?? null); });
-  }, [refreshCases]);
+    api.meta().then((m) => {
+      setMeta(m);
+      if (m.roles.length > 0 && !m.roles.includes(role)) {
+        setRole(m.roles[0]);
+      }
+    });
+    bootstrapCases();
+  }, [bootstrapCases]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!caseId) return;
     store.set("fs.case", caseId);
     setA(null); setTxns([]); setPreset(null); setTxnOpen(null); setMetricOpen(null);
     refreshCase(caseId).catch((e) => toast({ kind: "err", title: "Could not load case", body: String(e.message) }));
   }, [caseId, refreshCase, toast]);
+
+  const availableRoles = useMemo(() => {
+    const allowed = meta?.roles ?? Object.keys(ROLES);
+    return Object.entries(ROLES).filter(([k]) => allowed.includes(k));
+  }, [meta]);
+
+  async function submitPasscode() {
+    setDemoPasscode(passcodeInput.trim());
+    setPasscodeErr(null);
+    try {
+      const cs = await refreshCases();
+      setNeedsPasscode(false);
+      setPasscodeInput("");
+      const saved = store.get("fs.case", "");
+      setCaseId(cs.find((c) => c.case_id === saved)?.case_id ?? cs[0]?.case_id ?? null);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        setDemoPasscode("");
+        setPasscodeErr("Invalid demo passcode.");
+      } else {
+        setPasscodeErr(String((e as Error).message));
+      }
+    }
+  }
 
   const canEdit = role !== "auditor";
   const current = cases?.find((c) => c.case_id === caseId) ?? null;
@@ -144,9 +193,14 @@ export default function App() {
             <div className="stack" style={{ gap: 4 }}>
               <label htmlFor="role">Acting as</label>
               <select id="role" value={role} onChange={(e) => setRole(e.target.value)}>
-                {Object.entries(ROLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                {availableRoles.map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
             </div>
+            {(meta?.demo_mode || meta?.ephemeral_storage) && (
+              <div className="small muted" style={{ fontSize: 11, lineHeight: 1.35 }}>
+                Protected demo · {meta?.ephemeral_storage ? "ephemeral storage · " : ""}synthetic test data only
+              </div>
+            )}
             <div className="side-row">
               <span title="Versions pinned in every analysis">rules {meta?.versions.rules} · weights {meta?.versions.weights} · Jev {meta?.jev_enabled ? "on" : "off"}</span>
               <button className="icon-btn" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label="Toggle theme">{theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}</button>
@@ -208,7 +262,7 @@ export default function App() {
                 )}
                 {a && a.n_transactions > 0 && tab === "overview" && <Overview a={a} txns={txns} onMetric={setMetricOpen} onFlags={() => setTab("flags")} onTxns={showTxns} onStatements={() => setTab("statements")} />}
                 {a && tab === "transactions" && <Transactions txns={txns} accounts={a.accounts} preset={preset} onClearPreset={() => setPreset(null)} onOpen={setTxnOpen} selected={txnOpen} />}
-                {tab === "statements" && caseId && <Statements caseId={caseId} a={a} canUpload={canEdit} onUploaded={() => { refreshCase(caseId); refreshCases(); }} />}
+                {tab === "statements" && caseId && <Statements caseId={caseId} a={a} canUpload={canEdit} maxUploadBytes={meta?.max_upload_bytes} onUploaded={() => { refreshCase(caseId); refreshCases(); }} />}
                 {a && tab === "flags" && <Flags flags={a.flags} onTxns={showTxns} />}
                 {a && tab === "review" && caseId && <Review caseId={caseId} txns={txns} canEdit={canEdit} onOpen={setTxnOpen} onChanged={onChanged} />}
                 {tab === "accuracy" && caseId && <Accuracy caseId={caseId} version={a?.snapshot_id ?? ""} onOpen={setTxnOpen} />}
@@ -221,6 +275,22 @@ export default function App() {
 
       {txnOpen && caseId && <TxnDrawer caseId={caseId} txnId={txnOpen} canEdit={canEdit} onClose={() => setTxnOpen(null)} onOpen={setTxnOpen} onChanged={onChanged} />}
       {metricOpen && a?.metrics[metricOpen] && <MetricDrawer metric={a.metrics[metricOpen]} txns={txns} onClose={() => setMetricOpen(null)} onOpen={(id) => { setMetricOpen(null); setTxnOpen(id); }} />}
+
+      {needsPasscode && (
+        <>
+          <div className="scrim" />
+          <div className="modal" role="dialog" aria-modal="true">
+            <h3 style={{ fontSize: 19 }}>Protected Demo Access</h3>
+            <div className="small muted">Enter the demo passcode to access FinSight. Use synthetic test data only; storage in this deployment is ephemeral.</div>
+            <input className="input" type="password" autoFocus value={passcodeInput} onChange={(e) => setPasscodeInput(e.target.value)}
+                   onKeyDown={(e) => { if (e.key === "Enter" && passcodeInput.trim()) submitPasscode(); }} placeholder="Demo passcode" />
+            {passcodeErr && <div className="note crit">{passcodeErr}</div>}
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button className="btn primary" disabled={!passcodeInput.trim()} onClick={submitPasscode}>Unlock demo</button>
+            </div>
+          </div>
+        </>
+      )}
 
       {newCase && (
         <>

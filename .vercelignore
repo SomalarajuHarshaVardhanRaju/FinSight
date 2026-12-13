@@ -1,0 +1,25 @@
+# VCS & editor metadata
+.git
+.claude
+
+# Local virtualenvs & node dependencies
+/.venv
+/backend/.venv
+/frontend/node_modules
+/frontend/dist
+
+# Python caches
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
+.pytest_cache
+
+# Local runtime data (duckdb, encrypted blobs, dev keys)
+/data
+
+# Repo-root datasets, datagen, and test suites (backend/sample_data is kept)
+/datasets
+/datagen
+/sample_data
+/backend/tests

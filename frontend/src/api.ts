@@ -5,6 +5,10 @@ export interface Identity { user: string; role: string }
 let identity: Identity = { user: "analyst.demo", role: "analyst" };
 export const setIdentity = (i: Identity) => { identity = i; };
 
+const PASSCODE_KEY = "fs.demo_passcode";
+export const getDemoPasscode = () => { try { return sessionStorage.getItem(PASSCODE_KEY) ?? ""; } catch { return ""; } };
+export const setDemoPasscode = (code: string) => { try { if (code) sessionStorage.setItem(PASSCODE_KEY, code); else sessionStorage.removeItem(PASSCODE_KEY); } catch { /* storage unavailable */ } };
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -13,6 +17,8 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("X-User", identity.user);
   headers.set("X-Role", identity.role);
+  const passcode = getDemoPasscode();
+  if (passcode) headers.set("X-Demo-Passcode", passcode);
   if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
   const res = await fetch(path, { ...init, headers });
   if (!res.ok) {

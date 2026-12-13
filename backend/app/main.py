@@ -2,41 +2,71 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
+import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
 
-from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import analysis, config, evaluation
+from . import analysis, config, db, evaluation
 from .classify import semantic
 from .classify.categories import CATEGORIES
 from .db import connect, jdump, q, q1
 from .ingest import service as ingest
 from .metrics import effective
 from .review import overrides
-from .security import audit, log_scrub
+from .security import audit, log_scrub, rbac
 from .security.crypto import stable_id, vault_get
 from .security.rbac import User, current_user, require
 
 log_scrub.install()
 log = logging.getLogger("finsight")
 cors_env = os.environ.get("ALLOWED_ORIGINS", "")
-allowed_origins = [o.strip() for o in cors_env.split(",") if o.strip()] if cors_env else ["http://localhost:5173", "http://127.0.0.1:5173", "*"]
+allowed_origins = [o.strip() for o in cors_env.split(",") if o.strip()] if cors_env else ["http://localhost:5173", "http://127.0.0.1:5173"]
 
-app = FastAPI(title="FinSight", version="1.0")
+_seeded_con = None
+
+
+def _ensure_ready() -> None:
+    """Idempotent DB schema initialization and global semantic example seeding."""
+    global _seeded_con
+    with db._lock:
+        con = connect()
+        if _seeded_con is not con:
+            semantic.seed()
+            _seeded_con = con
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    _ensure_ready()
+    yield
+
+
+app = FastAPI(title="FinSight", version="1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _guard_and_init(request: Request, call_next):
+    _ensure_ready()
+    passcode = os.environ.get("FINSIGHT_DEMO_PASSCODE", "")
+    path = request.url.path
+    if passcode and request.method != "OPTIONS" and path.startswith("/api/") and path not in ("/api/health", "/api/meta"):
+        supplied = request.headers.get("x-demo-passcode", "")
+        if not supplied or not hmac.compare_digest(supplied, passcode):
+            return JSONResponse({"detail": "Demo passcode required"}, status_code=401)
+    return await call_next(request)
+
+
 app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_methods=["*"], allow_headers=["*"])
-
-
-@app.on_event("startup")
-def _startup() -> None:
-    connect()
-    semantic.seed()
 
 
 def _json(obj) -> JSONResponse:
@@ -76,11 +106,15 @@ def health():
 def meta():
     from .classify import jev_client
     from .security import egress
-    return {"categories": CATEGORIES, "roles": ["analyst", "senior", "auditor", "admin"],
+    return {"categories": CATEGORIES, "roles": rbac.allowed_roles(),
             "versions": {"pipeline": config.PIPELINE_VERSION, "rules": config.RULES_VERSION, "weights": config.WEIGHTS_VERSION,
                          "question_bank": config.QUESTION_BANK_VERSION},
             "policy": {"auto_min_p": config.AUTO_MIN_P, "auto_min_margin": config.AUTO_MIN_MARGIN, "review_min_p": config.REVIEW_MIN_P},
-            "jev_enabled": jev_client.available(), "external_models_allowed": egress.external_allowed()}
+            "jev_enabled": jev_client.available(), "external_models_allowed": egress.external_allowed(),
+            "max_upload_bytes": config.MAX_UPLOAD_BYTES,
+            "demo_mode": config.PROTECTED_DEMO,
+            "ephemeral_storage": config.IS_VERCEL,
+            "passcode_required": bool(os.environ.get("FINSIGHT_DEMO_PASSCODE"))}
 
 
 # ------------------------------------------------------------------ cases
@@ -124,10 +158,16 @@ def get_case(case_id: str):
 # ------------------------------------------------------------------ files
 
 @app.post("/api/cases/{case_id}/files")
-async def upload_file(case_id: str, file: UploadFile = File(...), password: str | None = Form(default=None), user: User = Depends(current_user)):
+async def upload_file(request: Request, case_id: str, file: UploadFile = File(...), password: str | None = Form(default=None), user: User = Depends(current_user)):
     require(user, "upload")
     _case(case_id)
+    max_mb = config.MAX_UPLOAD_BYTES // (1024 * 1024)
+    cl_raw = request.headers.get("content-length")
+    if cl_raw and cl_raw.isdigit() and int(cl_raw) > config.MAX_UPLOAD_BYTES + 65536:
+        raise HTTPException(413, f"file is larger than {max_mb} MB")
     data = await file.read()
+    if len(data) > config.MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"file is larger than {max_mb} MB")
     try:
         rep = ingest.upload(case_id, file.filename or "upload", data, actor=user.name, role=user.role, password=password)
     except ingest.UploadRejected as e:
