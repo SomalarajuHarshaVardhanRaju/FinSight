@@ -26,8 +26,11 @@ from .security.rbac import User, current_user, require
 
 log_scrub.install()
 log = logging.getLogger("finsight")
+cors_env = os.environ.get("ALLOWED_ORIGINS", "")
+allowed_origins = [o.strip() for o in cors_env.split(",") if o.strip()] if cors_env else ["http://localhost:5173", "http://127.0.0.1:5173", "*"]
+
 app = FastAPI(title="FinSight", version="1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_methods=["*"], allow_headers=["*"])
 
 
 @app.on_event("startup")
@@ -302,6 +305,10 @@ def load_demo(user: User = Depends(current_user)):
 _dist = config.ROOT / "frontend" / "dist"
 if _dist.exists():
     app.mount("/assets", StaticFiles(directory=_dist / "assets"), name="assets")
+
+    @app.get("/")
+    def spa_root():
+        return FileResponse(_dist / "index.html")
 
     @app.get("/{path:path}")
     def spa(path: str):

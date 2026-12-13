@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: finsight
+    runtime: docker
+    plan: standard
+    region: oregon
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: 10000
+      - key: FINSIGHT_DATA_DIR
+        value: /app/data
+      - key: ALLOWED_ORIGINS
+        value: "*"
+    disk:
+      name: finsight-data
+      mountPath: /app/data
+      sizeGB: 1

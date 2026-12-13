@@ -1,0 +1,20 @@
+version: "3.8"
+
+services:
+  finsight:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: finsight-live
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      - PORT=8000
+      - FINSIGHT_DATA_DIR=/app/data
+      - ALLOWED_ORIGINS=*
+    volumes:
+      - finsight-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  finsight-data:

@@ -1,0 +1,16 @@
+.git
+.github
+.claude
+frontend/node_modules
+frontend/dist
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+data/*.duckdb
+data/files/*
+.DS_Store
+*.tmp
